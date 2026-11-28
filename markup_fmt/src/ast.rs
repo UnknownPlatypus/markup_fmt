@@ -76,6 +76,7 @@ pub struct AngularSwitchArm<'s> {
     pub expr: Option<(&'s str, usize)>,
     pub expr_naked: bool,
     pub children: Option<Vec<Node<'s>>>,
+    pub semicolon: bool,
 }
 
 #[derive(Debug)]
@@ -238,6 +239,8 @@ pub struct MustacheBlockControl<'s> {
 /// See https://mustache.github.io/mustache.5.html
 pub struct MustacheInterpolation<'s> {
     pub content: &'s str,
+    pub prefix: &'s str,
+    pub suffix: &'s str,
 }
 
 #[derive(Debug)]

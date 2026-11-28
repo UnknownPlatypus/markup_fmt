@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://plugins.dprint.dev/g-plane/markup_fmt/v0.27.5/schema.json",
+  "$id": "https://plugins.dprint.dev/g-plane/markup_fmt/v0.28.0/schema.json",
   "title": "Config",
   "description": "Configuration for dprint-plugin-markup.",
   "type": "object",
@@ -385,6 +385,25 @@
       "description": "Text directive for ignoring formatting a whole file.",
       "type": "string",
       "default": "dprint-ignore-file"
+    },
+    "extensions": {
+      "description": "Adds or overrides extensions with specified languages.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "oneOf": [
+          { "const": "html" },
+          { "const": "vue" },
+          { "const": "svelte" },
+          { "const": "astro" },
+          { "const": "angular" },
+          { "const": "jinja" },
+          { "const": "vento" },
+          { "const": "mustache" },
+          { "const": "xml" }
+        ]
+      },
+      "default": {}
     }
   }
 }
