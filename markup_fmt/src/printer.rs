@@ -832,12 +832,11 @@ impl<'s> DocGen<'s> for Element<'s> {
                             _ => None,
                         })
                         .unwrap_or("css");
-                    let (statics, dynamics) =
-                        parse_as_interpolated(text_node.raw, text_node.start, ctx.language, false);
-                    let masked = mask_interpolations(&statics);
-                    let formatted = ctx.format_style(&masked, lang, text_node.start, &state);
+                    let masked =
+                        MaskedText::new(text_node.raw, text_node.start, ctx.language, false);
+                    let formatted = ctx.format_style(&masked.text, lang, text_node.start, &state);
                     let doc = Doc::hard_line().concat(reflow_with_indent(
-                        restore_interpolations(&formatted, &dynamics, false, ctx, &state).trim(),
+                        masked.restore(&formatted, ctx, &state).trim(),
                         lang != "sass",
                     ));
                     docs.push(
@@ -1246,14 +1245,10 @@ impl<'s> DocGen<'s> for NativeAttribute<'s> {
                 );
                 docs.push(maybe_line_break);
             } else if self.name.eq_ignore_ascii_case("style") {
-                let (statics, dynamics) =
-                    parse_as_interpolated(&value, value_start, ctx.language, true);
-                let formatted =
-                    ctx.format_style_attr(&mask_interpolations(&statics), value_start, state);
+                let masked = MaskedText::new(&value, value_start, ctx.language, true);
+                let formatted = ctx.format_style_attr(&masked.text, value_start, state);
                 quote = compute_attr_value_quote(&formatted, self.quote, ctx);
-                docs.push(Doc::text(restore_interpolations(
-                    &formatted, &dynamics, true, ctx, state,
-                )));
+                docs.push(Doc::text(masked.restore(&formatted, ctx, state)));
             } else if self.name.eq_ignore_ascii_case("accept")
                 && !matches!(ctx.language, Language::Xml)
                 && state
@@ -2755,54 +2750,99 @@ where
         ))
 }
 
-/// Joins `statics` with numbered [`INTERPOLATION_PLACEHOLDER`] markers.
-fn mask_interpolations(statics: &[&str]) -> String {
-    let Some((first, rest)) = statics.split_first() else {
-        return String::new();
-    };
-    let mut masked = String::from(*first);
-    for (slot, text) in rest.iter().enumerate() {
-        let _ = write!(masked, "{INTERPOLATION_PLACEHOLDER}{slot}_");
-        masked.push_str(text);
-    }
-    masked
+/// The interpolations an external formatter can't read, so they are masked before calling it.
+#[derive(Clone, Copy)]
+enum InterpolationSyntax {
+    Svelte,
+    Jinja,
+    Vento,
+    Mustache,
 }
 
-/// Puts back the interpolations [`mask_interpolations`] replaced, formatting each expression for
-/// `ctx.language`. `attr` must match the flag given to [`parse_as_interpolated`].
-fn restore_interpolations<'s, F>(
-    formatted: &str,
-    dynamics: &[(&str, usize)],
+/// Text whose interpolations are replaced with numbered [`INTERPOLATION_PLACEHOLDER`] markers,
+/// which an external formatter reads as identifiers.
+struct MaskedText<'a> {
+    text: Cow<'a, str>,
+    exprs: Vec<(&'a str, usize)>,
+    syntax: Option<InterpolationSyntax>,
     attr: bool,
-    ctx: &mut Ctx<'s, F>,
-    state: &State<'s>,
-) -> String
-where
-    F: for<'a> FnMut(&'a str, Hints) -> Result<Cow<'a, str>, Error>,
-{
-    let mut pieces = formatted.split(INTERPOLATION_PLACEHOLDER);
-    let mut restored = String::from(pieces.next().unwrap_or_default());
-    for piece in pieces {
-        let (slot, text) = piece.split_once('_').unwrap_or(("", piece));
-        let Some(&(expr, start)) = slot.parse().ok().and_then(|slot: usize| dynamics.get(slot))
-        else {
-            // The source itself held the placeholder text.
-            restored.push_str(INTERPOLATION_PLACEHOLDER);
-            restored.push_str(piece);
-            continue;
+}
+
+impl<'a> MaskedText<'a> {
+    fn new(text: &'a str, start: usize, language: Language, attr: bool) -> Self {
+        let syntax = match language {
+            Language::Svelte if attr => Some(InterpolationSyntax::Svelte),
+            Language::Jinja => Some(InterpolationSyntax::Jinja),
+            Language::Vento => Some(InterpolationSyntax::Vento),
+            Language::Mustache => Some(InterpolationSyntax::Mustache),
+            _ => None,
         };
-        restored.push_str(&match ctx.language {
-            Language::Svelte => format!("{{{}}}", ctx.format_expr(expr, attr, start)),
-            Language::Jinja => {
-                format!("{{{{ {} }}}}", ctx.format_jinja(expr, start, true, state))
+        let (statics, exprs) = if syntax.is_some() {
+            parse_as_interpolated(text, start, language, attr)
+        } else {
+            Default::default()
+        };
+        let text = if exprs.is_empty() {
+            Cow::from(text)
+        } else {
+            let mut statics = statics.into_iter();
+            let mut masked = String::from(statics.next().unwrap_or_default());
+            for (slot, text) in statics.enumerate() {
+                let _ = write!(masked, "{INTERPOLATION_PLACEHOLDER}{slot}_");
+                masked.push_str(text);
             }
-            Language::Vento => format!("{{{{ {} }}}}", ctx.format_expr(expr, attr, start)),
-            Language::Mustache => format!("{{{{{expr}}}}}"),
-            _ => unreachable!(),
-        });
-        restored.push_str(text);
+            Cow::from(masked)
+        };
+        Self {
+            text,
+            exprs,
+            syntax,
+            attr,
+        }
     }
-    restored
+
+    /// Puts the interpolations back into the `formatted` masked text, formatting each expression.
+    fn restore<'s, F>(&self, formatted: &str, ctx: &mut Ctx<'s, F>, state: &State<'s>) -> String
+    where
+        F: for<'b> FnMut(&'b str, Hints) -> Result<Cow<'b, str>, Error>,
+    {
+        let Some(syntax) = self.syntax else {
+            return formatted.to_owned();
+        };
+        let mut pieces = formatted.split(INTERPOLATION_PLACEHOLDER);
+        let mut restored = String::from(pieces.next().unwrap_or_default());
+        for piece in pieces {
+            let (slot, text) = piece.split_once('_').unwrap_or(("", piece));
+            let Some(&(expr, start)) = slot
+                .parse()
+                .ok()
+                .and_then(|slot: usize| self.exprs.get(slot))
+            else {
+                // The source itself held the placeholder text.
+                restored.push_str(INTERPOLATION_PLACEHOLDER);
+                restored.push_str(piece);
+                continue;
+            };
+            let _ = match syntax {
+                InterpolationSyntax::Svelte => {
+                    write!(restored, "{{{}}}", ctx.format_expr(expr, self.attr, start))
+                }
+                InterpolationSyntax::Jinja => write!(
+                    restored,
+                    "{{{{ {} }}}}",
+                    ctx.format_jinja(expr, start, true, state)
+                ),
+                InterpolationSyntax::Vento => write!(
+                    restored,
+                    "{{{{ {} }}}}",
+                    ctx.format_expr(expr, self.attr, start)
+                ),
+                InterpolationSyntax::Mustache => write!(restored, "{{{{{expr}}}}}"),
+            };
+            restored.push_str(text);
+        }
+        restored
+    }
 }
 
 /// Computes the appropriate quote character (single or double) to use for an attribute value.
