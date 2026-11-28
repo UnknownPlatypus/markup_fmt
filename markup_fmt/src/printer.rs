@@ -9,10 +9,15 @@ use crate::{
 };
 use anyhow::Error;
 use itertools::{EitherOrBoth, Itertools};
-use std::{borrow::Cow, fmt::Write};
+use regex::Regex;
+use std::{borrow::Cow, fmt::Write, sync::LazyLock};
 use tiny_pretty::Doc;
 
 const INTERPOLATION_PLACEHOLDER: &str = "_saya0909_";
+
+/// A quoted string literal in a template tag, backslash escapes included.
+static RE_STRING_LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"#).unwrap());
 
 pub(super) trait DocGen<'s> {
     fn doc<F>(&self, ctx: &mut Ctx<'s, F>, state: &State<'s>) -> Doc<'s>
@@ -1042,7 +1047,9 @@ impl<'s> DocGen<'s> for JinjaBlock<'s, Node<'s>> {
         let translation_is_trimmed = match (ctx.language, first_tag) {
             (Language::Django, Some((tag, "blocktrans" | "blocktranslate")))
             | (Language::Jinja, Some((tag, "trans"))) => Some(
-                tag.content
+                // A `trimmed` word inside a string argument is not the option.
+                RE_STRING_LITERAL
+                    .replace_all(tag.content, "''")
                     .split_ascii_whitespace()
                     .any(|token| token == "trimmed"),
             ),
