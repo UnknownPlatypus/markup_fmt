@@ -507,7 +507,6 @@ impl<'s> DocGen<'s> for Element<'s> {
             in_svg: tag_name.eq_ignore_ascii_case("svg"),
             indent_level: state.indent_level,
             in_attr_loop: false,
-            in_trimmed_translation: state.in_trimmed_translation,
         };
 
         let self_closing = if helpers::is_void_element(tag_name, ctx.language) {
@@ -533,14 +532,11 @@ impl<'s> DocGen<'s> for Element<'s> {
         } else {
             self.self_closing
         };
-        let is_whitespace_sensitive = state.in_trimmed_translation
-            || !(matches!(ctx.language, Language::Vue)
-                && is_root
-                && self.tag_name.eq_ignore_ascii_case("template")
-                || state.in_svg)
-                && ctx.is_whitespace_sensitive(tag_name);
-        let closing_bracket_same_line =
-            ctx.options.closing_bracket_same_line || state.in_trimmed_translation;
+        let is_whitespace_sensitive = !(matches!(ctx.language, Language::Vue)
+            && is_root
+            && self.tag_name.eq_ignore_ascii_case("template")
+            || state.in_svg)
+            && ctx.is_whitespace_sensitive(tag_name);
         let is_empty = is_empty_element(&self.children, is_whitespace_sensitive);
 
         let mut docs = Vec::with_capacity(5);
@@ -558,7 +554,7 @@ impl<'s> DocGen<'s> for Element<'s> {
                     docs.push(Doc::char('>'));
                     return Doc::list(docs).group();
                 }
-                if is_empty || !is_whitespace_sensitive || state.in_trimmed_translation {
+                if is_empty || !is_whitespace_sensitive {
                     docs.push(Doc::char('>'));
                 } else {
                     docs.push(Doc::line_or_nil().append(Doc::char('>')).group());
@@ -634,13 +630,13 @@ impl<'s> DocGen<'s> for Element<'s> {
                 }
                 if self.void_element {
                     docs.push(attrs);
-                    if !closing_bracket_same_line {
+                    if !ctx.options.closing_bracket_same_line {
                         docs.push(Doc::line_or_nil());
                     }
                     docs.push(Doc::char('>'));
                     return Doc::list(docs).group();
                 }
-                if closing_bracket_same_line {
+                if ctx.options.closing_bracket_same_line {
                     docs.push(attrs.append(Doc::char('>')).group());
                 } else {
                     // for #16
@@ -1039,24 +1035,18 @@ impl<'s> DocGen<'s> for JinjaBlock<'s, Node<'s>> {
             }
             _ => None,
         };
-        // An untrimmed translation body is the gettext msgid, so every byte of it,
+        // A translation body is the gettext msgid, so every byte of it,
         // the closing tag's indentation included, must survive formatting.
+        // `trimmed` only frees the whitespace around line breaks.
         // See https://docs.djangoproject.com/en/6.1/topics/i18n/translation/#blocktranslate-template-tag
-        let is_translation_block = matches!(
-            (ctx.language, first_tag),
-            (Language::Django, Some((_, "blocktrans" | "blocktranslate")))
-                | (Language::Jinja, Some((_, "trans")))
-        );
-        let is_trimmed_translation_block = is_translation_block
-            && first_tag.is_some_and(|(tag, _)| {
+        let translation_is_trimmed = match (ctx.language, first_tag) {
+            (Language::Django, Some((tag, "blocktrans" | "blocktranslate")))
+            | (Language::Jinja, Some((tag, "trans"))) => Some(
                 tag.content
                     .split_ascii_whitespace()
-                    .any(|token| token == "trimmed")
-            });
-        let is_untrimmed_translation_block = is_translation_block && !is_trimmed_translation_block;
-        let state = &State {
-            in_trimmed_translation: state.in_trimmed_translation || is_trimmed_translation_block,
-            ..*state
+                    .any(|token| token == "trimmed"),
+            ),
+            _ => None,
         };
 
         Doc::list(
@@ -1078,7 +1068,9 @@ impl<'s> DocGen<'s> for JinjaBlock<'s, Node<'s>> {
                                     .map(|node| format_raw_content(node.raw, true))
                                     .collect(),
                             )
-                        } else if is_untrimmed_translation_block {
+                        } else if translation_is_trimmed == Some(true) {
+                            format_trimmed_translation_body(children, ctx.indent_width)
+                        } else if translation_is_trimmed == Some(false) {
                             Doc::list(
                                 children
                                     .iter()
@@ -2938,6 +2930,52 @@ fn format_raw_content(raw: &str, reindent_next: bool) -> Doc<'_> {
         }
         None => Doc::list(reflow_raw(raw).collect()),
     }
+}
+
+/// Re-indents the lines of a trimmed translation body and leaves the rest untouched.
+fn format_trimmed_translation_body<'s>(children: &[Node<'s>], indent_width: usize) -> Doc<'s> {
+    let raw: String = children.iter().map(|node| node.raw).collect();
+    let body = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+    if body.is_empty() {
+        return if raw.is_empty() {
+            Doc::nil()
+        } else {
+            Doc::line_or_space()
+        };
+    }
+    let start = raw.len()
+        - raw
+            .trim_start_matches(|c: char| c.is_ascii_whitespace())
+            .len();
+    let end = start + body.len();
+    let edge = |ws: &str| match ws {
+        "" => Doc::nil(),
+        ws if ws.contains('\n') => Doc::hard_line(),
+        _ => Doc::line_or_space(),
+    };
+    // A first line sharing the opening tag's line has no indent of its own.
+    let (lines, unindented) = match raw[..start].rfind('\n') {
+        Some(line_break) => (&raw[line_break + 1..end], 0),
+        None => (body, 1),
+    };
+    let indent = helpers::detect_indent(lines.lines().skip(unindented), indent_width);
+    edge(&raw[..start])
+        .concat(lines.split('\n').enumerate().flat_map(|(i, line)| {
+            let line = line.trim_end_matches(|c: char| c.is_ascii_whitespace());
+            let line = if i < unindented {
+                Cow::from(line)
+            } else {
+                helpers::strip_indent(line, indent, indent_width)
+            };
+            let line_break = match i {
+                0 => Doc::nil(),
+                _ if line.is_empty() => Doc::empty_line(),
+                _ => Doc::hard_line(),
+            };
+            [line_break, Doc::text(line.into_owned())]
+        }))
+        .nest(indent_width)
+        .append(edge(&raw[end..]))
 }
 
 fn format_control_structure_block_children<'s, F>(

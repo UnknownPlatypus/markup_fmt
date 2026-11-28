@@ -1,18 +1,19 @@
 ---
 source: markup_fmt/tests/fmt.rs
 ---
-{% blocktranslate trimmed with power=display_power %}
-  Based on a typical monthly consumption and a subscribed power of
-  <b>{{ power }} kVA</b> for electricity.
-{% endblocktranslate %}
+<div>
+  {% blocktranslate with power=display_power trimmed %}
+    Based on a typical monthly consumption and a subscribed power of <b class='x'>{{power}} kVA</b>   for electricity.
+      Continuation lines keep their relative indent.
 
-{% blocktranslate trimmed %}
-  Your profile was merged, don't forget to <a
-    href="/profile"
-    class="link">refresh</a> it!
-{% endblocktranslate %}
+    <br />
+  {% endblocktranslate %}
+</div>
 
-{% blocktranslate trimmed %}
-  Your profile was merged, don't forget to refresh it: <div>it will not happen
-    again</div>
+<p>{% blocktranslate trimmed %}Inline   body{% endblocktranslate %}</p>
+
+{% blocktranslate trimmed count counter=items|length %}One <b>item</b>
+  left.
+{% plural %}
+  {{ counter }} items left.
 {% endblocktranslate %}

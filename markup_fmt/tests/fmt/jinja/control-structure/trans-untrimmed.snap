@@ -17,7 +17,7 @@ source: markup_fmt/tests/fmt.rs
 </div>
 
 {% trans trimmed %}
-  This body is reflowed.
+  This    body    keeps    its    spacing.
 {% endtrans %}
 
 {%- trans -%}

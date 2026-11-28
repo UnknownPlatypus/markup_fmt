@@ -18,11 +18,3 @@ source: markup_fmt/tests/fmt.rs
         welcome   back.
     {% endblocktrans %}
 </div>
-
-{% blocktranslate trimmed %}
-  This body is reflowed.
-{% endblocktranslate %}
-
-{% blocktranslate with amount=order.total trimmed %}
-  Total: {{ amount }}
-{% endblocktranslate %}
