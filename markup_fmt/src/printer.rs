@@ -2784,18 +2784,22 @@ where
     let mut restored = String::from(pieces.next().unwrap_or_default());
     for piece in pieces {
         let (slot, text) = piece.split_once('_').unwrap_or(("", piece));
-        // A slot without an interpolation comes from an unterminated `{{`; it renders as nothing.
-        if let Some(&(expr, start)) = slot.parse().ok().and_then(|slot: usize| dynamics.get(slot)) {
-            restored.push_str(&match ctx.language {
-                Language::Svelte => format!("{{{}}}", ctx.format_expr(expr, attr, start)),
-                Language::Jinja => {
-                    format!("{{{{ {} }}}}", ctx.format_jinja(expr, start, true, state))
-                }
-                Language::Vento => format!("{{{{ {} }}}}", ctx.format_expr(expr, attr, start)),
-                Language::Mustache => format!("{{{{{expr}}}}}"),
-                _ => unreachable!(),
-            });
-        }
+        let Some(&(expr, start)) = slot.parse().ok().and_then(|slot: usize| dynamics.get(slot))
+        else {
+            // The source itself held the placeholder text.
+            restored.push_str(INTERPOLATION_PLACEHOLDER);
+            restored.push_str(piece);
+            continue;
+        };
+        restored.push_str(&match ctx.language {
+            Language::Svelte => format!("{{{}}}", ctx.format_expr(expr, attr, start)),
+            Language::Jinja => {
+                format!("{{{{ {} }}}}", ctx.format_jinja(expr, start, true, state))
+            }
+            Language::Vento => format!("{{{{ {} }}}}", ctx.format_expr(expr, attr, start)),
+            Language::Mustache => format!("{{{{{expr}}}}}"),
+            _ => unreachable!(),
+        });
         restored.push_str(text);
     }
     restored

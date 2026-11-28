@@ -255,6 +255,20 @@ mod tests {
     }
 
     #[test]
+    fn style_text_without_an_interpolation_is_kept() {
+        for input in [
+            "<style>\n.a_saya0909_foo_bar {}\n</style>\n",
+            "<style>\na { color: {{ b }\n</style>\n",
+        ] {
+            let output = format_text(input, Language::Jinja, &Default::default(), |code, _| {
+                Ok(Cow::from(code))
+            })
+            .unwrap();
+            assert_eq!(output, input);
+        }
+    }
+
+    #[test]
     fn unbalanced_quote_in_angular_control_flow() {
         for input in [
             r#"@if (a") {}"#,
