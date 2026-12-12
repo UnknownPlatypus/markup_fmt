@@ -2860,6 +2860,7 @@ pub fn parse_as_interpolated<'s>(
     let mut dynamics = Vec::new_in(arena);
     let mut chars = text.char_indices().peekable();
     let mut pos = 0;
+    let mut open = 0;
     let mut brace_stack = 0usize;
     while let Some((i, c)) = chars.next() {
         match c {
@@ -2870,22 +2871,20 @@ pub fn parse_as_interpolated<'s>(
                 }
                 match language {
                     Language::Svelte if attr => {
-                        statics.push(unsafe { text.get_unchecked(pos..i) });
-                        pos = i;
+                        open = i;
                         brace_stack += 1;
                     }
                     Language::Jinja | Language::Vento | Language::Mustache
                         if chars.next_if(|(_, c)| *c == '{').is_some() =>
                     {
-                        statics.push(unsafe { text.get_unchecked(pos..i) });
-                        pos = i;
+                        open = i;
                         brace_stack += 1;
                     }
                     _ => {}
                 }
             }
             '}' => {
-                // `pos` only marks an interpolation start while the stack isn't empty,
+                // `open` only marks an interpolation start while the stack isn't empty,
                 // so a `}` without a matching `{` is just static text.
                 if brace_stack == 0 {
                     continue;
@@ -2896,9 +2895,10 @@ pub fn parse_as_interpolated<'s>(
                 }
                 match language {
                     Language::Svelte if attr => {
+                        statics.push(unsafe { text.get_unchecked(pos..open) });
                         dynamics.push((
-                            unsafe { text.get_unchecked(pos + 1..i) },
-                            base_start + pos + 1,
+                            unsafe { text.get_unchecked(open + 1..i) },
+                            base_start + open + 1,
                         ));
                         pos = i + 1;
                         brace_stack = 0;
@@ -2906,9 +2906,10 @@ pub fn parse_as_interpolated<'s>(
                     Language::Jinja | Language::Vento | Language::Mustache
                         if chars.next_if(|(_, c)| *c == '}').is_some() =>
                     {
+                        statics.push(unsafe { text.get_unchecked(pos..open) });
                         dynamics.push((
-                            unsafe { text.get_unchecked(pos + 2..i) },
-                            base_start + pos + 2,
+                            unsafe { text.get_unchecked(open + 2..i) },
+                            base_start + open + 2,
                         ));
                         pos = i + 2;
                         brace_stack = 0;
