@@ -324,7 +324,11 @@ where
                     }),
                 indent_level: state.indent_level,
                 attr: false,
-                ext: if lang == "postcss" { "css" } else { lang },
+                ext: if lang.eq_ignore_ascii_case("postcss") {
+                    "css"
+                } else {
+                    lang
+                },
             },
             start,
         )
