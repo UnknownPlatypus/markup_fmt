@@ -1,0 +1,8 @@
+---
+source: markup_fmt/tests/fmt.rs
+---
+<style lang="SASS">
+.a
+  .b
+    color: red
+</style>

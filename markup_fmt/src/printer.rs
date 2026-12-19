@@ -843,7 +843,7 @@ impl<'s> DocGen<'s> for Element<'s> {
                     let formatted = ctx.format_style(&masked, lang, text_node.start, &state);
                     let doc = Doc::hard_line().concat(reflow_with_indent(
                         restore_interpolations(&formatted, &dynamics, false, ctx, &state).trim(),
-                        lang != "sass",
+                        !lang.eq_ignore_ascii_case("sass"),
                     ));
                     docs.push(
                         if ctx.style_indent() {
