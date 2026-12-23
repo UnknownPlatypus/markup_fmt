@@ -1,0 +1,13 @@
+---
+source: markup_fmt/tests/fmt.rs
+---
+---
+title: What's new
+glob: src/*
+note: use `code` or {braces}
+body: |
+  ---
+  still yaml
+---
+
+<p>Hello</p>

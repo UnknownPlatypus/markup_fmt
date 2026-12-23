@@ -1,0 +1,6 @@
+---
+source: markup_fmt/tests/fmt.rs
+---
+---- title: not front matter ----
+
+<div>Hello</div>
