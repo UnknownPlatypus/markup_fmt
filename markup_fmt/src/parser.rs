@@ -1213,17 +1213,38 @@ impl<'s> Parser<'s> {
         };
         let start = start + 1;
 
+        while self
+            .chars
+            .next_if(|(_, c)| matches!(c, ' ' | '\t'))
+            .is_some()
+        {}
+        self.chars.next_if(|(_, c)| *c == '\r');
+        if self.chars.next_if(|(_, c)| *c == '\n').is_none() {
+            return Err(self.emit_error(SyntaxErrorKind::ExpectFrontMatter));
+        }
+
+        let is_astro = matches!(self.language, Language::Astro);
         let mut pair_stack = vec![];
+        let mut at_line_start = true;
         let end;
         loop {
             match self.chars.next() {
-                Some((i, '-')) if pair_stack.is_empty() => {
-                    if self.try_consume_str("--").is_some() {
+                Some((i, '-')) if at_line_start && pair_stack.is_empty() => {
+                    if let Some(after_close) = self.try_front_matter_close() {
+                        self.chars = after_close;
                         end = i;
                         break;
                     }
+                    at_line_start = false;
                 }
-                Some((_, c @ '\'' | c @ '"' | c @ '`')) => {
+                Some((_, '\n')) => {
+                    at_line_start = true;
+                    if is_astro && matches!(pair_stack.last(), Some('/' | '\'' | '"')) {
+                        pair_stack.pop();
+                    }
+                }
+                Some((_, c @ '\'' | c @ '"' | c @ '`')) if is_astro => {
+                    at_line_start = false;
                     let last = pair_stack.last();
                     if last.is_some_and(|last| *last == c) {
                         pair_stack.pop();
@@ -1231,30 +1252,36 @@ impl<'s> Parser<'s> {
                         pair_stack.push(c);
                     }
                 }
-                Some((_, '$')) if matches!(pair_stack.last(), Some('`')) => {
+                Some((_, '$')) if is_astro && matches!(pair_stack.last(), Some('`')) => {
+                    at_line_start = false;
                     if self.chars.next_if(|(_, c)| *c == '{').is_some() {
                         pair_stack.push('$');
                     }
                 }
-                Some((_, '{')) if matches!(pair_stack.last(), Some('$' | '{') | None) => {
+                Some((_, '{'))
+                    if is_astro && matches!(pair_stack.last(), Some('$' | '{') | None) =>
+                {
+                    at_line_start = false;
                     pair_stack.push('{');
                 }
-                Some((_, '}')) if matches!(pair_stack.last(), Some('$' | '{')) => {
+                Some((_, '}')) if is_astro && matches!(pair_stack.last(), Some('$' | '{')) => {
+                    at_line_start = false;
                     pair_stack.pop();
                 }
                 Some((_, '/'))
-                    if !matches!(pair_stack.last(), Some('\'' | '"' | '`' | '/' | '*' | '$')) =>
+                    if is_astro
+                        && !matches!(
+                            pair_stack.last(),
+                            Some('\'' | '"' | '`' | '/' | '*' | '$')
+                        ) =>
                 {
+                    at_line_start = false;
                     if let Some((_, c)) = self.chars.next_if(|(_, c)| *c == '/' || *c == '*') {
                         pair_stack.push(c);
                     }
                 }
-                Some((_, '\n')) => {
-                    if let Some('/' | '\'' | '"') = pair_stack.last() {
-                        pair_stack.pop();
-                    }
-                }
-                Some((_, '*')) => {
+                Some((_, '*')) if is_astro => {
+                    at_line_start = false;
                     if self
                         .chars
                         .next_if(|(_, c)| *c == '/' && matches!(pair_stack.last(), Some('*')))
@@ -1263,10 +1290,14 @@ impl<'s> Parser<'s> {
                         pair_stack.pop();
                     }
                 }
-                Some((_, '\\')) if matches!(pair_stack.last(), Some('\'' | '"' | '`')) => {
-                    self.chars.next();
+                Some((_, '\\'))
+                    if is_astro && matches!(pair_stack.last(), Some('\'' | '"' | '`')) =>
+                {
+                    at_line_start = matches!(self.chars.next(), Some((_, '\n')));
                 }
-                Some(..) => continue,
+                Some(..) => {
+                    at_line_start = false;
+                }
                 // Reaching the end of the file means there's no closing delimiter, so this isn't front matter.
                 None => return Err(self.emit_error(SyntaxErrorKind::ExpectFrontMatter)),
             }
@@ -1276,6 +1307,23 @@ impl<'s> Parser<'s> {
             raw: unsafe { self.source.get_unchecked(start..end) },
             start,
         })
+    }
+
+    /// Checks whether the remaining `--` completes a closing `---` fence on its own line,
+    /// returning the cursor position immediately after `---` so trailing line breaks stay intact.
+    fn try_front_matter_close(&self) -> Option<Peekable<CharIndices<'s>>> {
+        let mut chars = self.chars.clone();
+        if chars.next().is_none_or(|(_, c)| c != '-') || chars.next().is_none_or(|(_, c)| c != '-')
+        {
+            return None;
+        }
+        let after_close = chars.clone();
+        while chars.next_if(|(_, c)| matches!(c, ' ' | '\t')).is_some() {}
+        match chars.next() {
+            None | Some((_, '\n')) => Some(after_close),
+            Some((_, '\r')) if matches!(chars.peek(), Some((_, '\n'))) => Some(after_close),
+            _ => None,
+        }
     }
 
     fn parse_identifier(&mut self) -> PResult<&'s str> {
@@ -1899,15 +1947,8 @@ impl<'s> Parser<'s> {
                 },
             },
             Some((i, '-'))
-                if matches!(
-                    self.language,
-                    Language::Html
-                        | Language::Astro
-                        | Language::Django
-                        | Language::Jinja
-                        | Language::Vento
-                        | Language::Mustache
-                ) && is_front_matter_start(self.source, *i) =>
+                if supports_front_matter(self.language)
+                    && is_front_matter_start(self.source, *i) =>
             {
                 if self.second() == Some('-') && self.third() == Some('-') {
                     self.try_parse(Parser::parse_front_matter)
@@ -2725,7 +2766,7 @@ impl<'s> Parser<'s> {
                     }
                 }
                 Some((i, '-'))
-                    if matches!(self.language, Language::Astro)
+                    if supports_front_matter(self.language)
                         && is_front_matter_start(self.source, *i) =>
                 {
                     let i = *i;
@@ -2968,6 +3009,18 @@ impl<'s> Parser<'s> {
         }
         Ok(XmlDecl { attrs })
     }
+}
+
+fn supports_front_matter(language: Language) -> bool {
+    matches!(
+        language,
+        Language::Html
+            | Language::Astro
+            | Language::Django
+            | Language::Jinja
+            | Language::Vento
+            | Language::Mustache
+    )
 }
 
 /// Front matter is only front matter at the very top of the document, otherwise `---` is plain text.
